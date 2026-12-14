@@ -210,3 +210,70 @@ AUROC of D for each model's bad pixels, mean over images [95% CI] (`results/disa
 ./.venv/bin/python scripts/04_disagreement.py --workers 6
 ./.venv/bin/python scripts/05_figures.py --figs 5
 ```
+
+## Checkpoint: Phase 6, figure 1 and final summary (2026-12-14)
+
+### Figure 1 selection rule (fixed in code, `select_fig1` in `scripts/05_figures.py`)
+For mirrors (Mirror3D, 124 images with a hard_interior of ≥ 200 px) and glass (Booster glass scenes, 23), rank images by the
+behind-surface rate in hard_interior, averaged over the three models (clean, `fit_outside`). Ties are broken by the mean
+hard_interior AbsRel, then by sample id. Many images have a rate of exactly 0 (most mirror images, half of the glass scenes),
+so the tie-break decides the median and lowest picks. Take the highest, the median ((n−1)//2) and the lowest of each ranking.
+Selected: Mirror3D 739 / 510 / 1110 and Booster Bedroom / Washer / Microwave (`figures/fig1_qualitative.{png,pdf}`).
+- Mirror3D 739 (behind 0.91): all three models put the large bathroom mirror at the depth of the reflected room.
+- Booster Bedroom (behind 0.58): Depth Anything and Marigold see through the window; Depth Pro predicts the pane.
+- The median and lowest rows show the common case: no visible failure inside small mirrors or glass.
+
+Change in this phase: PDFs are now saved without a creation timestamp, so re-running `05_figures.py` without new results leaves
+`git status` clean. The PNGs were byte-identical before and after, so no figure content changed.
+
+## Final summary
+
+Setup: three pretrained models (Depth Anything V2 Large, Marigold v1.1 with an ensemble of 5, Depth Pro), inference only.
+Data:
+- Mirror3D on NYUv2 (125 images with mirrors).
+- A 38-scene subset of the Booster training split (23 glass, 14 control, 1 mirror scene).
+- 20 NYUv2 control images.
+
+Alignment and statistics: predictions are aligned to GT by least-squares scale and shift outside the mirror and glass regions
+(`fit_outside`). All CIs are 95% bootstrap CIs over images (1000 resamples, seed 0). Every number below appears in an earlier
+checkpoint of this log, with its source file.
+
+| | question | result | verdict |
+|---|---|---|---|
+| H1 | AbsRel inside mirror/glass ≥ 2 × rest, all models | mirrors: 4.12 / 2.42 / 4.67 (dav2 / marigold / depthpro); glass: 9.15 / 5.66 / 1.45 | **inconclusive** (mirrors: Marigold CI reaches 1.68; glass: Depth Pro 1.45 [0.97, 2.02]) |
+| H2 | most mirror errors are "behind the surface" | behind share 0.98 / 0.70 / 0.99 | **inconclusive** (Marigold CI reaches 0.41) |
+| H3 | error rises monotonically with darkening, and Marigold uncertainty with it | AbsRel at k = 0.03 above clean for every model and dataset; uncertainty rises at every step; 3 of 27 steps flat | **inconclusive** (no step significantly negative) |
+| H4 | disagreement AUROC > 0.7 in low light, poor on mirrors | low light 0.746 / 0.827 / 0.758 (all CIs > 0.7); inside mirrors 0.767 / 0.664 / 0.794 (CIs include 0.7) | **inconclusive** (low-light part holds; mirror part not shown) |
+
+Main findings for the report:
+1. **Mirrors: the models see the reflection, but only sometimes.** When a model is wrong inside a mirror it is almost always
+   too deep (Depth Anything, Depth Pro). But only 5–14% of mirror pixels are wrong by more than 25%; the failures concentrate in a
+   few images with large mirrors (figure 1, row 1).
+2. **Glass: Depth Pro differs from the other two.** Depth Anything and Marigold look through windows (Bedroom: about 7–8 m
+   predicted against a 1.94 m pane). Depth Pro mostly predicts the pane (glass/rest ratio 1.45).
+3. **Simulated low light hurts only modestly** (whole-image AbsRel +0.01 to +0.04 at 3% of the photons, with per-image
+   re-alignment). Marigold's uncertainty tracks the darkening consistently.
+4. **Disagreement between models is a useful GT-free error flag** (AUROC about 0.80–0.83 on clean images, 0.75–0.83 at k = 0.03).
+   It is better than Marigold's own uncertainty, which is at chance inside mirrors (0.536). Disagreement does not become a better
+   flag in the dark, and it is higher inside mirrors than elsewhere, so the "fail together" premise of H4 holds only partly.
+
+Limitations to state in the report:
+- Small samples for some cells: 23 Booster glass scenes; 13–29 images for in-mirror AUROC.
+- Booster mirror category: only 1 scene.
+- Booster labels: class 3 merges mirrors and clear glass; class 2 (tinted glass, TV screens) is excluded from GT.
+- Darkening is a simplified sensor model: shot and read noise in linear light, no ISP, no gain.
+- Mirror3D "virtual" depth is raw sensor depth: noisy, missing in 10/125 images.
+- Depth Pro is both the reference for D and one of the evaluated models.
+- The H1–H4 decision rules were operationalised by us before each result existed, and are recorded above and in
+  `results/summary.md` / `results/disagreement.md`.
+
+### Reproduce everything (from raw data on disk)
+```
+./.venv/bin/python scripts/00_check_env.py --device cuda
+./.venv/bin/python scripts/01_prepare_data.py --dataset all
+./.venv/bin/python scripts/02_run_models.py --device cuda --conditions clean dark_k0.3 dark_k0.1 dark_k0.03   # over 1 h on the RTX 4060 (dark levels alone: 59 min)
+./.venv/bin/python scripts/03_evaluate.py --overwrite
+./.venv/bin/python scripts/04_disagreement.py --overwrite --workers 6
+./.venv/bin/python scripts/05_figures.py                                        # figures 1-5
+./.venv/bin/python -m pytest -q tests
+```

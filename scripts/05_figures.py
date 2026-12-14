@@ -1,5 +1,6 @@
-"""Figures (matplotlib, PNG + PDF in figures/). Implemented so far: 2, 3 (Phase 3), 4 (Phase 4) and 5 (Phase 5).
+"""Figures (matplotlib, PNG + PDF in figures/). Figures 1 to 5 (6, the sanity sheets, come from 01_prepare_data.py).
 
+  1  qualitative grid of 6 mirror/glass images chosen by a stated rule (see select_fig1)
   2  AbsRel and delta1 by region x model, for mirrors (Mirror3D) and glass (Booster), with 95% CIs over images
   3  behind-surface / in-front rates in hard regions, and the reflection rate on Mirror3D mirrors
   4  low light: AbsRel vs darkening level per model and dataset, Marigold uncertainty vs level; example strip
@@ -45,6 +46,76 @@ def get(s, ds, cat, model, variant, region, metric):
 def dots(ax, x, mean, lo, hi, color, filled=True):
     ax.errorbar(x, mean, yerr=[[mean - lo], [hi - mean]], fmt="o", ms=6, color=color, mfc=color if filled else "white",
                 mec=color, mew=1.5, elinewidth=2, capsize=0)
+
+
+def select_fig1(metrics_path):
+    """Selection rule for figure 1 (stated in docs/results_log.md): per (dataset, category) in
+    [(mirror3d_nyu, mirror), (booster, glass)], rank images by the behind-surface rate in hard_interior averaged over the
+    three models (clean, fit_outside; images where the region has >= 200 px), ties broken by mean hard_interior AbsRel,
+    then sample id. Take the lowest, the median ((n-1)//2) and the highest. Returns [(dataset, sample_id, behind, absrel, tag)]."""
+    m = pd.read_csv(metrics_path, dtype={"sample_id": str})
+    d = m[(m.condition == "clean") & (m.align_variant == "fit_outside") & (m.region == "hard_interior")
+          & m.metric.isin(["behind_rate", "absrel"])]
+    picks = []
+    for ds, cat in (("mirror3d_nyu", "mirror"), ("booster", "glass")):
+        w = d[(d.dataset == ds) & (d.category == cat)].pivot_table(index="sample_id", columns="metric", values="value",
+                                                                   aggfunc="mean").dropna().reset_index()
+        w = w.sort_values(["behind_rate", "absrel", "sample_id"]).reset_index(drop=True)
+        for i, tag in ((len(w) - 1, "highest"), ((len(w) - 1) // 2, "median"), (0, "lowest")):
+            picks.append((ds, w.sample_id[i], w.behind_rate[i], w.absrel[i], f"{cat}, {tag} of {len(w)}"))
+    return picks
+
+
+def fig1(out):
+    """Qualitative grid: RGB | GT | each model (GT-aligned, fit_outside) | log error map per model."""
+    from depthfail.align import fit_mask, to_depth  # noqa: E402
+    from depthfail.data.common import load_sample  # noqa: E402
+    cfg = load_config()
+    dr = cfg["depth_range"]
+    picks = select_fig1(REPO / cfg["paths"]["results"] / "metrics.csv")
+    depth_cmap = matplotlib.colormaps["viridis"].with_extremes(bad="#d9d9d9")
+    err_cmap = matplotlib.colormaps["RdBu_r"].with_extremes(bad="#d9d9d9")
+    emax = np.log(2.0)
+    cols = ["input (outline = mirror/glass)", "ground truth (surface)"] + [lbl for _, lbl, _ in MODELS] \
+        + [f"error: {lbl}" for _, lbl, _ in MODELS]
+    fig, axes = plt.subplots(len(picks), len(cols), figsize=(17, 2.0 * len(picks) + 0.6))
+    for r, (ds, sid, behind, absrel, tag) in enumerate(picks):
+        smp = load_sample(REPO / cfg["paths"]["processed"] / ds / f"{sid}.npz")
+        fit = fit_mask(smp.valid, smp.hard_mask, "fit_outside", cfg["align"]["exclude_dilate_px"])
+        g = np.where(smp.valid, smp.depth, np.nan)
+        vmin, vmax = np.nanpercentile(g, [2, 98])
+        ims = [(smp.rgb, {}), (g, dict(cmap=depth_cmap, vmin=vmin, vmax=vmax))]
+        errs = []
+        for m, _, _ in MODELS:
+            with np.load(REPO / cfg["paths"]["cache"] / m / ds / f"{sid}__clean.npz") as z:
+                p, _ = to_depth(z["pred"], str(z["space"]), smp.depth, fit, "fit_outside", dr["min"], dr["max"])
+            ims.append((p, dict(cmap=depth_cmap, vmin=vmin, vmax=vmax)))
+            errs.append((np.where(smp.valid, np.log(p / np.where(smp.valid, smp.depth, 1)), np.nan),
+                         dict(cmap=err_cmap, vmin=-emax, vmax=emax)))
+        for c, (im, kw) in enumerate(ims + errs):
+            a = axes[r, c]
+            h = a.imshow(im, aspect="auto", interpolation="nearest" if c else "antialiased", **kw)
+            if c != 1:
+                a.contour(smp.hard_mask, levels=[0.5], colors="#ff2d95" if c in (0,) else "#191919", linewidths=0.7)
+            a.set_xticks([]); a.set_yticks([])
+            for sp in a.spines.values():
+                sp.set_visible(False)
+            if r == 0:
+                a.set_title(cols[c], fontsize=9, color=TEXT)
+            if c == 5:
+                err_h = h
+        name = "Mirror3D" if ds == "mirror3d_nyu" else "Booster"
+        axes[r, 0].set_ylabel(f"{name} {sid}\n{tag}\nbehind {behind:.2f}, AbsRel {absrel:.2f}", fontsize=8, color=TEXT)
+    fig.subplots_adjust(left=0.06, right=0.995, top=0.93, bottom=0.085, wspace=0.03, hspace=0.06)
+    x0, x1 = axes[-1, 5].get_position().x0, axes[-1, 7].get_position().x1
+    cb = fig.colorbar(err_h, cax=fig.add_axes((x0 + 0.05 * (x1 - x0), 0.05, 0.9 * (x1 - x0), 0.01)), orientation="horizontal")
+    cb.set_ticks(np.log([0.5, 0.8, 1, 1.25, 2]), labels=["0.5x\n(in front)", "0.8x", "1x", "1.25x", "2x\n(behind)"])
+    cb.ax.tick_params(labelsize=8, colors=TEXT2, labelcolor=TEXT)
+    cb.set_label("prediction / GT (log scale)", fontsize=8, color=TEXT)
+    fig.suptitle("Clean images; predictions scale-and-shift aligned to GT outside mirror/glass; depth colour scale per row "
+                 "(GT 2nd-98th percentile, dark = near); grey = no GT. Rows chosen by rule: lowest / median / highest "
+                 "behind-surface rate (mean of 3 models).", fontsize=9, color=TEXT2)
+    save(fig, out / "fig1_qualitative")
 
 
 def fig2(s, out, cond):
@@ -321,7 +392,7 @@ def get_cat(s_all, ds, model, variant, region, metric, cond):
 def save(fig, stem):
     stem.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(f"{stem}.png", dpi=200)
-    fig.savefig(f"{stem}.pdf")
+    fig.savefig(f"{stem}.pdf", metadata={"CreationDate": None})  # no timestamp: unchanged figures stay unchanged in git
     plt.close(fig)
     print("->", f"{stem}.png/.pdf")
 
@@ -329,7 +400,7 @@ def save(fig, stem):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=None)
-    ap.add_argument("--figs", nargs="+", type=int, default=[2, 3])
+    ap.add_argument("--figs", nargs="+", type=int, default=[1, 2, 3, 4, 5])
     ap.add_argument("--condition", default="clean")
     ap.add_argument("--limit", type=int, default=None, help="unused; figures read the summary")
     ap.add_argument("--device", default="cpu", help="unused")
@@ -339,7 +410,9 @@ def main():
     s = s_all[s_all.condition == args.condition]
     out = REPO / cfg["paths"]["figures"]
     for f in args.figs:
-        if f == 4:
+        if f == 1:
+            fig1(out)
+        elif f == 4:
             fig4(s_all, out, args.condition)
         elif f == 5:
             fig5(out)

@@ -79,3 +79,47 @@ curl -o data/raw/nyuv2/nyu_depth_v2_labeled.mat http://horatio.cs.nyu.edu/mit/si
 ./.venv/bin/python scripts/02_run_models.py --device cuda          # resumable; --limit 5 for a smoke test
 ./.venv/bin/python scripts/02b_verify_spaces.py
 ```
+
+## Checkpoint: Phase 3, minimum goal (2026-12-13)
+
+Code: `src/depthfail/align.py`, `src/depthfail/metrics.py`, `scripts/03_evaluate.py`, `scripts/05_figures.py` (figures 2 and 3).
+`pytest tests/`: 12 passed, including the 5 alignment and metric tests from CLAUDE.md.
+
+- `python scripts/03_evaluate.py`: 53,460 rows in `results/metrics.csv`, 0 samples skipped (`results/eval_skipped.csv`).
+  Summaries: `results/summary.csv`, `results/summary.md`, `results/hypothesis_H1.csv`, `results/hypothesis_H2.csv`.
+- Decision rules for H1 and H2 (added in this phase, before any full results were computed; the hypotheses themselves are unchanged):
+  H1 is supported if, for all three models, the lower end of the 95% CI of the ratio of means AbsRel(hard_interior)/AbsRel(rest) is ≥ 2;
+  not supported if any model's upper end is < 2; otherwise inconclusive. H2 uses the same rule on
+  behind_rate/(behind_rate + infront_rate) inside mirrors, against 0.5.
+
+Results, clean, `fit_outside` (numbers from `results/summary.md` and `results/hypothesis_H*.csv`):
+
+| | dav2 | marigold | depthpro |
+|---|---|---|---|
+| Mirrors (Mirror3D, 124 images): AbsRel inside / rest | 0.134 / 0.033 | 0.100 / 0.041 | 0.151 / 0.033 |
+| H1 ratio [95% CI] | 4.12 [2.63, 5.98] | 2.42 [1.68, 3.34] | 4.67 [3.26, 6.27] |
+| Glass (Booster, 23 images): AbsRel inside / rest | 0.197 / 0.022 | 0.187 / 0.033 | 0.028 / 0.020 |
+| H1 ratio [95% CI] | 9.15 [3.26, 18.64] | 5.66 [1.33, 14.59] | 1.45 [0.97, 2.02] |
+| Mirrors: behind / in-front rate | 0.095 / 0.002 | 0.047 / 0.020 | 0.139 / 0.002 |
+| H2 behind share [95% CI] | 0.98 [0.93, 1.00] | 0.70 [0.41, 0.96] | 0.99 [0.96, 1.00] |
+| Mirrors: reflection rate (95 images with sensor depth) | 0.113 | 0.066 | 0.182 |
+
+- **H1, mirrors: inconclusive.** All three point estimates are ≥ 2, but Marigold's CI lower end is 1.68.
+- **H1, glass: inconclusive.** Depth Pro's ratio is 1.45 [0.97, 2.02]: Depth Pro is barely worse on glass than elsewhere,
+  while the other two are 5 to 9 times worse.
+- **H2, mirrors: inconclusive.** When Depth Anything and Depth Pro are wrong in a mirror, it is almost always "too deep"
+  (share 0.98 and 0.99), but Marigold's CI reaches 0.41. Note that wrong pixels are a minority overall: only 5% to 14% of
+  mirror pixels are more than 25% behind the surface, and only 7% to 18% of eligible pixels are closer to the reflection than to the mirror.
+- The glass results have a heavy tail. The two window scenes (Bedroom, Fridge) have hard_interior AbsRel of 0.40 to 2.5 for
+  Depth Anything and Marigold, against 0.005 to 0.009 for Depth Pro. A visual check of Bedroom confirms that Depth Anything and Marigold predict
+  the trees outside the window (median 7.4 m and 8.1 m), while Depth Pro predicts the pane (1.95 m vs GT 1.94 m).
+- Depth Pro raw (`none`): mirrors H1 2.31 [1.73, 2.96]; glass H1 1.01 [0.94, 1.09]; its overall raw AbsRel on Booster is
+  about 0.28 (scale error, see Phase 2).
+- Figures: `figures/fig2_error_by_region.{png,pdf}`, `figures/fig3_behind_surface.{png,pdf}`.
+
+### Reproduce
+```
+./.venv/bin/python -m pytest -q tests
+./.venv/bin/python scripts/03_evaluate.py --overwrite
+./.venv/bin/python scripts/05_figures.py --figs 2 3
+```

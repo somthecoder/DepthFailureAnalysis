@@ -1,0 +1,17 @@
+paths: {raw: data/raw, processed: data/processed, cache: cache/preds, results: results, figures: figures}
+processing: {max_side: 1024}
+depth_range: {min: 0.1, max: 20.0}
+models:
+  dav2: {id: depth-anything/Depth-Anything-V2-Large-hf, dtype: fp16}
+  marigold: {id: prs-eth/marigold-depth-v1-1, dtype: fp16, ensemble_size: 5, seed: 0}
+  depthpro: {id: apple/DepthPro-hf, dtype: fp16}
+darken: {levels: [1.0, 0.3, 0.1, 0.03], full_well: 1000, read_noise: 2.0, gain: false, seed: 0}
+align: {exclude_dilate_px: 5, min_fit_pixels: 1000}
+regions: {erode_px: 3, dilate_px: 3, min_region_pixels: 200}
+thresholds: {delta: 1.25, behind_factor: 1.25, virtual_separation: 0.25}
+bootstrap: {n: 1000, seed: 0}
+subsample: {booster_n: 50, nyu_control_n: 20, seed: 0}
+# Booster mask_cat is a 0-3 difficulty scale (TPAMI'24 Sec. III-I), not a material label; class 3 = mirrors and
+# transparent glass. Decided 2026-12-13: glass = class 3; class 2 (tinted glass, TV screens) dropped from GT so it
+# pollutes neither the glass nor the rest region; class 1 (glossy) stays in rest. See docs/data_notes.md.
+booster_masks: {glass_classes: [3], mirror_cls_values: [12], ignore_classes: [2]}

@@ -176,6 +176,44 @@ H2 on booster/glass (not part of H2, which is about mirrors; shown for compariso
 
 (Mirror3D only: needs raw sensor depth inside the mirror.)
 
+## Low light (RQ3, H3)
+
+Decision rule (fixed before any low-light results existed): for each model and dataset, the per-image change in whole-image AbsRel (`fit_outside`) at each step clean -> k0.3 -> k0.1 -> k0.03 is averaged over images, with a bootstrap CI. **Supported** if every step's mean change is > 0 for every model and dataset AND Marigold's mean uncertainty also rises at every step; **not supported** if any such step has its CI entirely below 0; otherwise inconclusive. Darkening is a simplified sensor model (Poisson shot noise + Gaussian read noise in linear light, full well 1000 e-, read noise 2 e-, no gain).
+
+| dataset | model | quantity | clean | dark_k0.3 | dark_k0.1 | dark_k0.03 |
+|---|---|---|---|---|---|---|
+| booster | dav2 | absrel | 0.036 [0.023, 0.060] | 0.037 [0.028, 0.049] | 0.062 [0.031, 0.129] | 0.080 [0.045, 0.155] |
+| booster | depthpro | absrel | 0.022 [0.019, 0.027] | 0.031 [0.025, 0.038] | 0.041 [0.031, 0.052] | 0.055 [0.043, 0.069] |
+| booster | marigold | absrel | 0.049 [0.032, 0.074] | 0.087 [0.045, 0.164] | 0.079 [0.047, 0.129] | 0.082 [0.064, 0.106] |
+| booster | marigold | uncertainty | 0.010 [0.008, 0.013] | 0.014 [0.010, 0.019] | 0.015 [0.011, 0.020] | 0.027 [0.022, 0.034] |
+| mirror3d_nyu | dav2 | absrel | 0.063 [0.045, 0.084] | 0.079 [0.056, 0.107] | 0.085 [0.062, 0.114] | 0.085 [0.064, 0.110] |
+| mirror3d_nyu | depthpro | absrel | 0.066 [0.051, 0.085] | 0.069 [0.054, 0.089] | 0.074 [0.056, 0.094] | 0.076 [0.061, 0.096] |
+| mirror3d_nyu | marigold | absrel | 0.060 [0.048, 0.077] | 0.065 [0.052, 0.083] | 0.068 [0.056, 0.085] | 0.085 [0.072, 0.099] |
+| mirror3d_nyu | marigold | uncertainty | 0.009 [0.008, 0.010] | 0.010 [0.009, 0.011] | 0.011 [0.010, 0.012] | 0.015 [0.013, 0.016] |
+| nyu_control | dav2 | absrel | 0.036 [0.027, 0.049] | 0.039 [0.029, 0.053] | 0.041 [0.030, 0.056] | 0.050 [0.037, 0.068] |
+| nyu_control | depthpro | absrel | 0.039 [0.028, 0.053] | 0.039 [0.028, 0.053] | 0.043 [0.031, 0.056] | 0.047 [0.035, 0.060] |
+| nyu_control | marigold | absrel | 0.049 [0.034, 0.066] | 0.052 [0.036, 0.071] | 0.056 [0.040, 0.075] | 0.074 [0.052, 0.100] |
+| nyu_control | marigold | uncertainty | 0.007 [0.006, 0.007] | 0.007 [0.007, 0.008] | 0.008 [0.007, 0.009] | 0.013 [0.010, 0.017] |
+
+Step changes (mean per-image difference [95% CI]):
+
+| dataset | model | quantity | clean->dark_k0.3 | dark_k0.3->dark_k0.1 | dark_k0.1->dark_k0.03 |
+|---|---|---|---|---|---|
+| booster | dav2 | absrel | 0.0011 [-0.0121, 0.0089] | 0.0248 [0.0014, 0.0858] | 0.0186 [0.0110, 0.0292] |
+| booster | depthpro | absrel | 0.0086 [0.0042, 0.0146] | 0.0100 [0.0036, 0.0192] | 0.0145 [0.0088, 0.0212] |
+| booster | marigold | absrel | 0.0378 [0.0098, 0.0893] | -0.0073 [-0.0647, 0.0365] | 0.0027 [-0.0294, 0.0264] |
+| booster | marigold | uncertainty | 0.0036 [0.0004, 0.0077] | 0.0010 [-0.0026, 0.0041] | 0.0124 [0.0071, 0.0183] |
+| mirror3d_nyu | dav2 | absrel | 0.0165 [0.0064, 0.0291] | 0.0059 [0.0023, 0.0100] | -0.0000 [-0.0095, 0.0071] |
+| mirror3d_nyu | depthpro | absrel | 0.0029 [-0.0060, 0.0112] | 0.0041 [-0.0021, 0.0124] | 0.0029 [-0.0043, 0.0090] |
+| mirror3d_nyu | marigold | absrel | 0.0048 [0.0028, 0.0069] | 0.0032 [-0.0037, 0.0089] | 0.0163 [0.0097, 0.0232] |
+| mirror3d_nyu | marigold | uncertainty | 0.0012 [0.0005, 0.0018] | 0.0011 [0.0005, 0.0017] | 0.0034 [0.0023, 0.0047] |
+| nyu_control | dav2 | absrel | 0.0028 [0.0012, 0.0045] | 0.0019 [0.0002, 0.0036] | 0.0094 [0.0032, 0.0172] |
+| nyu_control | depthpro | absrel | -0.0000 [-0.0015, 0.0017] | 0.0040 [0.0001, 0.0087] | 0.0034 [0.0008, 0.0062] |
+| nyu_control | marigold | absrel | 0.0032 [-0.0002, 0.0072] | 0.0045 [0.0011, 0.0089] | 0.0176 [0.0080, 0.0300] |
+| nyu_control | marigold | uncertainty | 0.0005 [0.0001, 0.0009] | 0.0010 [0.0004, 0.0017] | 0.0047 [0.0019, 0.0082] |
+
+**H3: inconclusive**
+
 ## fit_outside vs fit_whole (clean, AbsRel in hard_interior)
 
 | dataset | category | model | fit_outside | fit_whole |

@@ -1,7 +1,8 @@
-"""Figures (matplotlib, PNG + PDF in figures/). Implemented so far: 2 and 3 (Phase 3).
+"""Figures (matplotlib, PNG + PDF in figures/). Implemented so far: 2, 3 (Phase 3) and 4 (Phase 4).
 
   2  AbsRel and delta1 by region x model, for mirrors (Mirror3D) and glass (Booster), with 95% CIs over images
   3  behind-surface / in-front rates in hard regions, and the reflection rate on Mirror3D mirrors
+  4  low light: AbsRel vs darkening level per model and dataset, Marigold uncertainty vs level; example strip
 
 Reads results/summary.csv only. Usage: python scripts/05_figures.py [--figs 2 3] [--condition clean]
 """
@@ -118,6 +119,76 @@ def fig3(s, out, cond):
     save(fig, out / "fig3_behind_surface")
 
 
+LEVELS = [("clean", "clean"), ("dark_k0.3", "0.3"), ("dark_k0.1", "0.1"), ("dark_k0.03", "0.03")]
+DS_LABELS = [("booster", "Booster (all 38 scenes)"), ("mirror3d_nyu", "Mirror3D (125)"), ("nyu_control", "NYUv2 controls (20)")]
+
+
+def fig4(s_all, out, _cond):
+    """AbsRel (whole image, fit_outside) vs darkening level per model and dataset; Marigold uncertainty vs level."""
+    fig, axes = plt.subplots(1, 4, figsize=(13, 3.6))
+    x = np.arange(len(LEVELS))
+    for ax, (ds, title) in zip(axes[:3], DS_LABELS):
+        style(ax)
+        for m, lbl, c in MODELS:
+            vals = [get_cat(s_all, ds, m, "fit_outside", "whole", "absrel", cond) for cond, _ in LEVELS]
+            mean = np.array([v[0] for v in vals]); lo = np.array([v[1] for v in vals]); hi = np.array([v[2] for v in vals])
+            ax.fill_between(x, lo, hi, color=c, alpha=0.15, lw=0)
+            ax.plot(x, mean, "-o", color=c, lw=2, ms=5, label=lbl)
+        ax.set_title(title, fontsize=10, color=TEXT, loc="left")
+        ax.set_xticks(x, [l for _, l in LEVELS])
+        ax.set_xlabel("light level k (fraction of photons)", fontsize=8, color=TEXT2)
+        ax.set_ylim(bottom=0)
+    axes[0].set_ylabel("AbsRel, whole image (lower is better)", fontsize=9, color=TEXT)
+    ax = axes[3]
+    style(ax)
+    c = dict((m, col) for m, _, col in MODELS)["marigold"]
+    for (ds, title), ls in zip(DS_LABELS, ["-", "--", ":"]):
+        vals = [get_cat(s_all, ds, "marigold", "fit_outside", "whole", "uncertainty", cond) for cond, _ in LEVELS]
+        mean = np.array([v[0] for v in vals])
+        ax.plot(x, mean, ls, marker="o", color=c, lw=2, ms=5)
+        ax.annotate(title.split(" (")[0], (x[-1] + 0.08, mean[-1]), fontsize=8, color=TEXT, va="center")
+    ax.set_xticks(x, [l for _, l in LEVELS])
+    ax.set_xlim(-0.3, 4.3)
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel("light level k", fontsize=8, color=TEXT2)
+    ax.set_title("Marigold ensemble uncertainty", fontsize=10, color=TEXT, loc="left")
+    ax.set_ylabel("mean uncertainty (Marigold units)", fontsize=9, color=TEXT)
+    handles = [plt.Line2D([], [], marker="o", color=c, label=lbl) for _, lbl, c in MODELS]
+    fig.legend(handles=handles, loc="upper center", ncol=3, frameon=False, fontsize=9)
+    fig.suptitle("Simulated low light (shot + read noise, no gain); scale and shift fitted outside mirror/glass per condition; "
+                 "bands = 95% bootstrap CI over images", fontsize=8.5, color=TEXT2, y=0.03)
+    fig.tight_layout(rect=(0, 0.05, 1, 0.92))
+    save(fig, out / "fig4_low_light")
+
+    # example strip: one image at every level, for the report
+    from depthfail.darken import darken  # noqa: E402
+    from depthfail.data.common import load_sample  # noqa: E402
+    import zlib  # noqa: E402
+    cfg = load_config()
+    d = cfg["darken"]
+    ds, sid = "mirror3d_nyu", "46"
+    smp = load_sample(REPO / cfg["paths"]["processed"] / ds / f"{sid}.npz")
+    fig, axes = plt.subplots(1, 4, figsize=(12, 2.6))
+    for a, (cond, lbl) in zip(axes, LEVELS):
+        if cond == "clean":
+            im = smp.rgb
+        else:
+            seed = zlib.crc32(f"{d['seed']}/{ds}/{sid}/{cond}".encode())  # same seed as scripts/02_run_models.py
+            im = darken(smp.rgb, float(cond[len("dark_k"):]), seed, d["full_well"], d["read_noise"], d["gain"])
+        a.imshow(im)
+        a.set_title(f"k = {lbl}" if cond != "clean" else "clean", fontsize=9, color=TEXT)
+        a.axis("off")
+    fig.tight_layout()
+    save(fig, out / "fig4_examples")
+
+
+def get_cat(s_all, ds, model, variant, region, metric, cond):
+    """Pooled (category == 'all') dataset-level mean and CI, bootstrapped over all images of the dataset."""
+    r = s_all[(s_all.dataset == ds) & (s_all.category == "all") & (s_all.model == model) & (s_all.align_variant == variant)
+              & (s_all.region == region) & (s_all.metric == metric) & (s_all.condition == cond)]
+    return (np.nan,) * 3 if r.empty else tuple(r.iloc[0][["mean", "ci_lo", "ci_hi"]])
+
+
 def save(fig, stem):
     stem.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(f"{stem}.png", dpi=200)
@@ -135,11 +206,14 @@ def main():
     ap.add_argument("--device", default="cpu", help="unused")
     args = ap.parse_args()
     cfg = load_config(args.config)
-    s = pd.read_csv(REPO / cfg["paths"]["results"] / "summary.csv")
-    s = s[s.condition == args.condition]
+    s_all = pd.read_csv(REPO / cfg["paths"]["results"] / "summary.csv")
+    s = s_all[s_all.condition == args.condition]
     out = REPO / cfg["paths"]["figures"]
     for f in args.figs:
-        {2: fig2, 3: fig3}[f](s, out, args.condition)
+        if f == 4:
+            fig4(s_all, out, args.condition)
+        else:
+            {2: fig2, 3: fig3}[f](s, out, args.condition)
 
 
 if __name__ == "__main__":

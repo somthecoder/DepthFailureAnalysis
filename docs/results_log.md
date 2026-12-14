@@ -123,3 +123,40 @@ Results, clean, `fit_outside` (numbers from `results/summary.md` and `results/hy
 ./.venv/bin/python scripts/03_evaluate.py --overwrite
 ./.venv/bin/python scripts/05_figures.py --figs 2 3
 ```
+
+## Checkpoint: Phase 4, low light (2026-12-13)
+
+- `src/depthfail/darken.py` (the CLAUDE.md formula; simplified sensor model, see `docs/data_notes.md`), with 5 tests
+  (`tests/test_darken.py`; 17/17 tests pass). All 183 images were darkened at k = 0.3, 0.1 and 0.03 (no subset needed).
+- `python scripts/02_run_models.py --conditions dark_k0.3 dark_k0.1 dark_k0.03`: 549 predictions per model, 0 errors.
+  Runtime: dav2 125 s, marigold 2720 s, depthpro 678 s.
+- `python scripts/03_evaluate.py --overwrite`: 222,620 rows, 0 skipped. Clean results unchanged (the H1/H2 CSV diff only adds
+  dark-condition rows). New: Marigold mean ensemble uncertainty per region (metric `uncertainty`, in Marigold's raw units) and pooled
+  per-dataset rows (`category = all`) in `summary.csv`.
+- H3 decision rule (fixed before the low-light results existed): see `results/summary.md` ("Low light"). Every step
+  clean → 0.3 → 0.1 → 0.03 must have a mean per-image AbsRel increase > 0 for every model and dataset, and Marigold's uncertainty
+  must also rise at every step. Not supported if any step has its CI entirely below 0.
+
+Whole-image AbsRel (`fit_outside`), clean → k0.03 (`results/summary.md`):
+
+| dataset | dav2 | marigold | depthpro | Marigold uncertainty |
+|---|---|---|---|---|
+| booster (38) | 0.036 → 0.080 | 0.049 → 0.082 | 0.022 → 0.055 | 0.010 → 0.027 |
+| mirror3d_nyu (125) | 0.063 → 0.085 | 0.060 → 0.085 | 0.066 → 0.076 | 0.009 → 0.015 |
+| nyu_control (20) | 0.036 → 0.050 | 0.049 → 0.074 | 0.039 → 0.047 | 0.007 → 0.013 |
+
+- **H3: inconclusive.** Error is higher at k = 0.03 than clean for every model and dataset, and Marigold's uncertainty rises at
+  every step in all three datasets. But 3 of the 27 steps are flat or slightly negative:
+  mirror3d_nyu dav2 0.1 → 0.03 (−0.0000 [−0.0095, 0.0071]), nyu_control depthpro clean → 0.3 (−0.0000 [−0.0015, 0.0017]),
+  booster marigold 0.3 → 0.1 (−0.0073 [−0.0647, 0.0365]). None is significantly negative, so the rule gives "inconclusive", not "not supported".
+- Effects are modest: at k = 0.03 (3% of the photons) whole-image AbsRel grows by 0.01 to 0.04. Most of the increase for
+  dav2 and marigold happens in the darkest step, or (Booster, marigold) in the first step, with a wide CI.
+- Figures: `figures/fig4_low_light.{png,pdf}`, `figures/fig4_examples.{png,pdf}`.
+
+### Reproduce
+```
+./.venv/bin/python -m pytest -q tests
+./.venv/bin/python scripts/02_run_models.py --conditions dark_k0.3 dark_k0.1 dark_k0.03 --device cuda
+./.venv/bin/python scripts/03_evaluate.py --overwrite
+./.venv/bin/python scripts/05_figures.py --figs 2 3 4
+```

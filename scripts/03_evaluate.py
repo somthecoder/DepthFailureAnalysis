@@ -19,7 +19,7 @@ from tqdm import tqdm
 from depthfail.align import fit_mask, to_depth, variants_for
 from depthfail.config import REPO, load_config
 from depthfail.data.common import load_sample
-from depthfail.metrics import bootstrap_mean_ci, bootstrap_ratio_ci, image_metrics
+from depthfail.metrics import bootstrap_mean_ci, bootstrap_ratio_ci, image_metrics, regions
 
 KEY = ["dataset", "sample_id", "model", "condition"]
 GROUP = ["dataset", "category", "model", "condition", "align_variant", "region", "metric"]
@@ -44,6 +44,10 @@ def evaluate(cfg, models, datasets, conditions, limit, done):
                         s = load_sample(proc / ds / f"{sid}.npz")
                     with np.load(f) as z:
                         pred, space = z["pred"], str(z["space"])
+                        unc = z["extras_uncertainty"] if "extras_uncertainty" in z.files else None
+                    if unc is not None:
+                        unc_rows = [(rn, "uncertainty", float(unc[rm].mean()) if rm.sum() >= cfg["regions"]["min_region_pixels"] else np.nan)
+                                    for rn, rm in regions(s, cfg["regions"]["erode_px"], cfg["regions"]["dilate_px"]).items()]
                     for v in variants_for(space):
                         fit = None if v == "none" else fit_mask(s.valid, s.hard_mask, v, cfg["align"]["exclude_dilate_px"])
                         if fit is not None and fit.sum() < cfg["align"]["min_fit_pixels"]:
@@ -52,7 +56,7 @@ def evaluate(cfg, models, datasets, conditions, limit, done):
                             continue
                         depth, info = to_depth(pred, space, s.depth, fit, v, dr["min"], dr["max"])
                         base = dict(dataset=ds, sample_id=sid, category=s.category, condition=c, model=m, align_variant=v)
-                        for region, metric, value in image_metrics(s, depth, cfg):
+                        for region, metric, value in image_metrics(s, depth, cfg) + (unc_rows if unc is not None else []):
                             rows.append(base | dict(region=region, metric=metric, value=value))
                         for k in ("s", "t", "n_fit"):
                             rows.append(base | dict(region="fit", metric=f"align_{k}", value=info[k]))
@@ -62,6 +66,7 @@ def evaluate(cfg, models, datasets, conditions, limit, done):
 def summarize(df, cfg):
     b = cfg["bootstrap"]
     d = df[~df.metric.isin(["n_pixels", "reflection_n_pixels"]) & (df.region != "fit")]
+    d = pd.concat([d, d.assign(category="all")], ignore_index=True)  # pooled over categories, per dataset
     out = []
     for key, g in d.groupby(GROUP, sort=True):
         mean, lo, hi, n = bootstrap_mean_ci(g.value.values, b["n"], b["seed"])
@@ -93,6 +98,38 @@ def hypothesis_tables(df, cfg):
                         | dict(value=r, ci_lo=lo, ci_hi=hi, n_images=n))
         res[name] = pd.DataFrame(rows)
     return res
+
+
+LEVELS = ["clean", "dark_k0.3", "dark_k0.1", "dark_k0.03"]
+
+
+def h3_table(df, cfg):
+    """Per (dataset, model, quantity): mean per-image change between consecutive darkening levels, whole region,
+    fit_outside, with a bootstrap CI over images. quantity = absrel (all models) or uncertainty (marigold)."""
+    b = cfg["bootstrap"]
+    d = df[(df.region == "whole") & (df.align_variant == "fit_outside") & df.metric.isin(["absrel", "uncertainty"])]
+    rows = []
+    for (ds, m, q), g in d.groupby(["dataset", "model", "metric"]):
+        w = g.pivot_table(index="sample_id", columns="condition", values="value")
+        if not set(LEVELS) <= set(w.columns):
+            continue
+        for a, bb in zip(LEVELS, LEVELS[1:]):
+            diff = (w[bb] - w[a]).values
+            mean, lo, hi, n = bootstrap_mean_ci(diff, b["n"], b["seed"])
+            rows.append(dict(dataset=ds, model=m, quantity=q, step=f"{a}->{bb}", from_mean=w[a].mean(),
+                             to_mean=w[bb].mean(), diff=mean, ci_lo=lo, ci_hi=hi, n_images=n))
+    return pd.DataFrame(rows)
+
+
+def h3_verdict(t):
+    if t.empty:
+        return "inconclusive (darkened predictions missing)"
+    need = t[(t.quantity == "absrel") | ((t.quantity == "uncertainty") & (t.model == "marigold"))]
+    if (need.ci_hi < 0).any():
+        return "not supported"
+    if (need["diff"] > 0).all() and len(need[need.quantity == "uncertainty"]):
+        return "supported"
+    return "inconclusive"
 
 
 def verdict(t, threshold, models=MODELS):
@@ -146,7 +183,7 @@ def write_md(summary, hyp, skipped, path):
         regs = ["mirror_interior", "hard_interior"] if metric == "reflection_rate" else regions
         L += [f"## {metric} (clean)", "", "| dataset | category | model | variant | " + " | ".join(regs) + " |",
               "|---|---|---|---|" + "---|" * len(regs)]
-        sub = s[s.metric == metric]
+        sub = s[(s.metric == metric) & (s.category != "all")]
         for (ds, cat, m, v), g in sub.groupby(["dataset", "category", "model", "align_variant"]):
             if v == "fit_whole":
                 continue
@@ -157,9 +194,30 @@ def write_md(summary, hyp, skipped, path):
         if metric == "reflection_rate":
             L.append("\n(Mirror3D only: needs raw sensor depth inside the mirror.)")
         L.append("")
+    h3 = hyp.get("H3", pd.DataFrame())
+    L += ["## Low light (RQ3, H3)", "",
+          "Decision rule (fixed before any low-light results existed): for each model and dataset, the per-image change in "
+          "whole-image AbsRel (`fit_outside`) at each step clean -> k0.3 -> k0.1 -> k0.03 is averaged over images, with a "
+          "bootstrap CI. **Supported** if every step's mean change is > 0 for every model and dataset AND Marigold's mean "
+          "uncertainty also rises at every step; **not supported** if any such step has its CI entirely below 0; otherwise "
+          "inconclusive. Darkening is a simplified sensor model (Poisson shot noise + Gaussian read noise in linear light, "
+          "full well 1000 e-, read noise 2 e-, no gain).", ""]
+    if not h3.empty:
+        L += ["| dataset | model | quantity | " + " | ".join(LEVELS) + " |", "|---|---|---|" + "---|" * len(LEVELS)]
+        lv = summary[(summary.region == "whole") & (summary.align_variant == "fit_outside") & (summary.category == "all")
+                     & summary.metric.isin(["absrel", "uncertainty"])]
+        for (ds, m, q), g in lv.groupby(["dataset", "model", "metric"]):
+            g = g.set_index("condition")
+            L.append(f"| {ds} | {m} | {q} | " + " | ".join(fmt(*g.loc[c, ["mean", "ci_lo", "ci_hi"]]) if c in g.index else "n/a" for c in LEVELS) + " |")
+        L += ["", "Step changes (mean per-image difference [95% CI]):", "",
+              "| dataset | model | quantity | " + " | ".join(f"{a}->{b}" for a, b in zip(LEVELS, LEVELS[1:])) + " |", "|---|---|---|---|---|---|"]
+        for (ds, m, q), g in h3.groupby(["dataset", "model", "quantity"]):
+            g = g.set_index("step")
+            L.append(f"| {ds} | {m} | {q} | " + " | ".join(fmt(*g.loc[f"{a}->{b}", ["diff", "ci_lo", "ci_hi"]], 4) for a, b in zip(LEVELS, LEVELS[1:])) + " |")
+    L += ["", f"**H3: {h3_verdict(h3)}**", ""]
     L += ["## fit_outside vs fit_whole (clean, AbsRel in hard_interior)", "",
           "| dataset | category | model | fit_outside | fit_whole |", "|---|---|---|---|---|"]
-    sub = s[(s.metric == "absrel") & (s.region == "hard_interior")]
+    sub = s[(s.metric == "absrel") & (s.region == "hard_interior") & (s.category != "all")]
     for (ds, cat, m), g in sub.groupby(["dataset", "category", "model"]):
         g = g.set_index("align_variant")
         c = [fmt(*g.loc[v, ["mean", "ci_lo", "ci_hi"]]) if v in g.index else "n/a" for v in ("fit_outside", "fit_whole")]
@@ -203,6 +261,7 @@ def main():
     summary = summarize(df, cfg)
     summary.to_csv(res / "summary.csv", index=False)
     hyp = hypothesis_tables(df, cfg)
+    hyp["H3"] = h3_table(df, cfg)
     for k, t in hyp.items():
         t.to_csv(res / f"hypothesis_{k}.csv", index=False)
     write_md(summary, hyp, skipped, res / "summary.md")

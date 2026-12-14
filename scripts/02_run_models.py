@@ -14,6 +14,7 @@ import importlib
 import json
 import random
 import time
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +29,7 @@ from depthfail.models.base import load_model
 DATASETS = ["booster", "mirror3d_nyu", "nyu_control"]
 
 
-def condition_rgb(rgb, condition, sample_index, cfg):
+def condition_rgb(rgb, condition, dataset, sample_id, cfg):
     if condition == "clean":
         return rgb
     if not condition.startswith("dark_k"):
@@ -37,7 +38,8 @@ def condition_rgb(rgb, condition, sample_index, cfg):
 
     k = float(condition[len("dark_k"):])
     d = cfg["darken"]
-    seed = d["seed"] * 1_000_003 + sample_index  # fixed per image, identical for every model
+    # fixed per image and level, identical for every model; crc32 is stable across runs (unlike hash())
+    seed = zlib.crc32(f"{d['seed']}/{dataset}/{sample_id}/{condition}".encode())
     return darken(rgb, k, seed, full_well=d["full_well"], read_noise=d["read_noise"], gain=d["gain"])
 
 
@@ -87,7 +89,7 @@ def main():
         t0 = time.perf_counter()
         for ds, i, sid, c in tqdm(todo, desc=name):
             s = load_sample(proc / ds / f"{sid}.npz")
-            out = model.predict(condition_rgb(s.rgb, c, i, cfg))
+            out = model.predict(condition_rgb(s.rgb, c, ds, sid, cfg))
             assert out["pred"].shape == s.depth.shape and np.isfinite(out["pred"]).all(), (name, ds, sid, c)
             save_pred(cache / name / ds / f"{sid}__{c}.npz", out)
         dt = time.perf_counter() - t0

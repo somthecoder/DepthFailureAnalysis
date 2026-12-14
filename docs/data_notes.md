@@ -129,3 +129,15 @@ prediction with GT and with 1/GT, over valid pixels outside the 5 px-dilated har
 
 Depth Pro's absolute scale: median over images of median(pred/GT) is 1.149 on Booster, 0.994 on Mirror3D and 1.024 on the
 NYU controls. So it is close to metric on NYU, but about 15% too far on Booster's close-range 12 MP scenes (downsampled).
+
+## Synthetic low light (Phase 4)
+
+- `src/depthfail/darken.py` implements the CLAUDE.md formula exactly: sRGB → linear, expected electrons
+  `k * x * 1000`, Poisson shot noise + N(0, 2 e-) read noise, clip, no gain, back to sRGB uint8. **This is a simplified sensor
+  model.** It applies noise per sRGB channel on already-processed images: no Bayer mosaic, demosaicing, white balance,
+  tone curve or denoiser.
+- Levels: `clean` (k = 1.0, no noise; the original image), `dark_k0.3`, `dark_k0.1`, `dark_k0.03`, applied to all 183
+  processed images (not a subset). GT is unchanged.
+- Seed per image and level: `zlib.crc32(f"{seed}/{dataset}/{sample_id}/{condition}")`, with `darken.seed = 0`. It is
+  stable across runs and identical for all three models (`scripts/02_run_models.py`, `condition_rgb`).
+- Example strip: `figures/fig4_examples.png` (Mirror3D sample 46 at every level).

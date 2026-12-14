@@ -160,3 +160,53 @@ Whole-image AbsRel (`fit_outside`), clean → k0.03 (`results/summary.md`):
 ./.venv/bin/python scripts/03_evaluate.py --overwrite
 ./.venv/bin/python scripts/05_figures.py --figs 2 3 4
 ```
+
+## Phase 5: H4 decision rule (written 2026-12-14, before any disagreement result was computed)
+
+- Disagreement D: per-pixel std of log depth across Depth Pro (the reference) and Depth Anything / Marigold aligned to it on all
+  pixels (no GT). The target is each model's bad pixels: max(p/g, g/p) > 1.25 for the GT-aligned (`fit_outside`) prediction, valid pixels only.
+- AUROC is computed per image over one region, then averaged over images with a 95% bootstrap CI over images. An image is left out
+  of a region if that region has fewer than 20 bad or fewer than 20 good pixels.
+- "Under low light" = all 183 images pooled, condition `dark_k0.03`, region `whole`.
+  "On mirrors" = Mirror3D, condition `clean`, region `mirror_interior` (pixels inside mirrors).
+- **H4 supported** if, for all three target models, the low-light AUROC CI lower bound is > 0.7 AND the mirror AUROC CI upper bound
+  is < 0.7. **Not supported** if any model's low-light CI upper bound is < 0.7 or any model's mirror CI lower bound is > 0.7.
+  Otherwise **inconclusive**. Marigold's uncertainty U is reported alongside but is not part of the H4 verdict (H4 is about disagreement).
+
+## Checkpoint: Phase 5, disagreement and uncertainty as error flags (2026-12-14)
+
+- `src/depthfail/disagreement.py`: the disagreement map D (uses no GT), our own AUROC (Mann-Whitney, ties averaged), ROC at fixed FPRs,
+  sparsification and AUSE. 5 tests (`tests/test_disagreement.py`, including AUROC against sklearn on tied scores); 22/22 tests pass.
+- `python scripts/04_disagreement.py`: 183 images × 4 conditions, 0 skipped, 79 s on CPU (6 workers). Outputs: `results/disagreement.csv`
+  (per image), `results/disagreement_summary.csv`, `results/disagreement_curves.csv`, `results/hypothesis_H4.csv`, `results/disagreement.md`.
+- Config addition: `disagreement: {min_class_pixels: 20, ...}` in `configs/default.yaml`.
+
+AUROC of D for each model's bad pixels, mean over images [95% CI] (`results/disagreement.md`):
+
+| | dav2 | marigold | depthpro |
+|---|---|---|---|
+| all images, whole, clean | 0.802 [0.780, 0.827] | 0.827 [0.801, 0.852] | 0.809 [0.783, 0.834] |
+| all images, whole, k = 0.03 (H4 low light) | 0.746 [0.716, 0.772] | 0.827 [0.802, 0.853] | 0.758 [0.729, 0.784] |
+| Mirror3D, inside mirrors, clean (H4 mirrors) | 0.767 [0.645, 0.866] (n=23) | 0.664 [0.492, 0.808] (n=13) | 0.794 [0.682, 0.887] (n=29) |
+| Booster, inside glass, clean | 0.909 [0.817, 0.979] (n=10) | 0.976 [0.943, 0.996] (n=7) | 0.675 [0.515, 0.836] (n=2) |
+
+- **H4: inconclusive.** The low-light part holds: all three CI lower bounds are above 0.7 (0.716, 0.802, 0.729). The mirror part
+  does not: disagreement flags bad mirror pixels about as well as anywhere else (0.77 and 0.79 for dav2 and depthpro), but the CIs are wide
+  and include 0.7, so the result is neither "poorly" nor clearly "well". Only images with ≥ 20 bad mirror pixels count (13 to 29 of 125).
+- Contrary to the premise of H4, disagreement does **not** get better under low light: whole-image AUROC is highest on clean images and
+  drops slightly at k = 0.03 for dav2 and depthpro (Marigold flat). It already passes 0.7 on clean images.
+- Mean D is higher inside mirrors than in the rest of the image (Mirror3D clean: 0.042 [0.036, 0.049] vs 0.029 [0.025, 0.032];
+  `results/disagreement_summary.csv`, metric `mean_signal`), so the models do not simply agree inside mirrors.
+- Marigold's own uncertainty U is a weaker flag than D: whole-image AUROC 0.745 clean and 0.683 at k = 0.03, and 0.536 [0.414, 0.664]
+  inside mirrors (chance level). Inside Booster glass it works (0.908, n = 7).
+- Sparsification (AUSE, all images, whole, lower is better): D beats a random ordering for every model and condition, e.g. Marigold
+  clean D 0.0191 vs random 0.0316; at k = 0.03, D 0.0200 vs U 0.0354.
+- Caveats: Depth Pro is both the reference for D and one of the targets. The Booster glass and in-mirror numbers rest on 2 to 29 images.
+- Figures: `figures/fig5_disagreement.{png,pdf}` (ROC, sparsification, AUROC vs light, AUROC by region), `figures/fig5_examples.{png,pdf}`.
+
+### Reproduce
+```
+./.venv/bin/python -m pytest -q tests
+./.venv/bin/python scripts/04_disagreement.py --workers 6
+./.venv/bin/python scripts/05_figures.py --figs 5
+```

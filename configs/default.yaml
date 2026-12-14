@@ -10,6 +10,8 @@ align: {exclude_dilate_px: 5, min_fit_pixels: 1000}
 regions: {erode_px: 3, dilate_px: 3, min_region_pixels: 200}
 thresholds: {delta: 1.25, behind_factor: 1.25, virtual_separation: 0.25}
 bootstrap: {n: 1000, seed: 0}
+# Phase 5. AUROC needs >= min_class_pixels bad AND good pixels in the region; sparsification removes 0..90% in steps of 10%.
+disagreement: {min_class_pixels: 20, spars_step: 0.1, spars_max: 0.9, roc_grid_points: 51, seed: 0}
 subsample: {booster_n: 50, nyu_control_n: 20, seed: 0}
 # Booster mask_cat is a 0-3 difficulty scale (TPAMI'24 Sec. III-I), not a material label; class 3 = mirrors and
 # transparent glass. Decided 2026-12-13: glass = class 3; class 2 (tinted glass, TV screens) dropped from GT so it

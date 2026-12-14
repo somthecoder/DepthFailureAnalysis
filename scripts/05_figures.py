@@ -1,10 +1,11 @@
-"""Figures (matplotlib, PNG + PDF in figures/). Implemented so far: 2, 3 (Phase 3) and 4 (Phase 4).
+"""Figures (matplotlib, PNG + PDF in figures/). Implemented so far: 2, 3 (Phase 3), 4 (Phase 4) and 5 (Phase 5).
 
   2  AbsRel and delta1 by region x model, for mirrors (Mirror3D) and glass (Booster), with 95% CIs over images
   3  behind-surface / in-front rates in hard regions, and the reflection rate on Mirror3D mirrors
   4  low light: AbsRel vs darkening level per model and dataset, Marigold uncertainty vs level; example strip
+  5  disagreement: ROC, sparsification, AUROC vs light level and by region (reads results/disagreement_*.csv); example maps
 
-Reads results/summary.csv only. Usage: python scripts/05_figures.py [--figs 2 3] [--condition clean]
+Reads results/summary.csv (figs 2-4) and results/disagreement_*.csv (fig 5). Usage: python scripts/05_figures.py [--figs 2 3] [--condition clean]
 """
 import argparse
 
@@ -182,6 +183,134 @@ def fig4(s_all, out, _cond):
     save(fig, out / "fig4_examples")
 
 
+def fig5(out):
+    """ROC and sparsification curves for disagreement D (and Marigold uncertainty U); AUROC by condition and by region."""
+    res = REPO / "results"
+    ds_ = pd.read_csv(res / "disagreement_summary.csv")
+    cv = pd.read_csv(res / "disagreement_curves.csv")
+    col = {m: c for m, _, c in MODELS}
+    fig, axes = plt.subplots(1, 4, figsize=(16, 3.9), gridspec_kw={"width_ratios": [1, 1, 1, 1.35]})
+    # A: ROC (all images, whole image)
+    ax = axes[0]
+    style(ax)
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
+    ax.plot([0, 1], [0, 1], color=TEXT2, lw=1, ls=":")
+    for m, lbl, c in MODELS:
+        for cond, ls in (("clean", "-"), ("dark_k0.03", "--")):
+            r = cv[(cv.dataset == "all") & (cv.condition == cond) & (cv.curve == "roc") & (cv.model == m) & (cv.signal == "D")]
+            ax.plot(r.x, r.y, ls, color=c, lw=2)
+    ax.set_xlabel("false positive rate", fontsize=8, color=TEXT2)
+    ax.set_ylabel("true positive rate (bad pixels found)", fontsize=9, color=TEXT)
+    ax.set_title("ROC of D, all images", fontsize=10, color=TEXT, loc="left")
+    ax.legend(handles=[plt.Line2D([], [], color=TEXT2, ls="-", label="clean"),
+                       plt.Line2D([], [], color=TEXT2, ls="--", label="k = 0.03")], fontsize=8, frameon=False, loc="lower right")
+    # B: sparsification for Marigold (clean, all images)
+    ax = axes[1]
+    style(ax)
+    sp = cv[(cv.dataset == "all") & (cv.condition == "clean") & (cv.curve == "spars") & (cv.model == "marigold")]
+    for sig, lbl, ls, c in (("oracle", "oracle (true error)", "-", TEXT), ("D", "disagreement D", "-", col["marigold"]),
+                            ("U", "Marigold uncertainty U", "--", col["marigold"]), ("random", "random", ":", TEXT2)):
+        r = sp[sp.signal == sig]
+        ax.plot(100 * r.x, r.y, ls, color=c, lw=2, label=lbl)
+    ax.set_xlabel("pixels removed, most-flagged first (%)", fontsize=8, color=TEXT2)
+    ax.set_ylabel("AbsRel of remaining pixels", fontsize=9, color=TEXT)
+    ax.set_title("Sparsification, Marigold, clean", fontsize=10, color=TEXT, loc="left")
+    ax.set_ylim(bottom=0)
+    ax.legend(fontsize=8, frameon=False)
+    # C: AUROC vs light level (all images, whole)
+    ax = axes[2]
+    style(ax)
+    x = np.arange(len(LEVELS))
+    def auc(ds, cat, m, sig, cond, region):
+        r = ds_[(ds_.dataset == ds) & (ds_.category == cat) & (ds_.model == m) & (ds_.signal == sig) & (ds_.condition == cond)
+                & (ds_.region == region) & (ds_.metric == "auroc")]
+        return (np.nan,) * 3 + (0,) if r.empty else tuple(r.iloc[0][["mean", "ci_lo", "ci_hi", "n_images"]])
+    for m, lbl, c in MODELS:
+        for sig, ls, mfc in (("D", "-", c), ("U", "--", "white")):
+            if sig == "U" and m != "marigold":
+                continue
+            v = np.array([auc("all", "all", m, sig, cond, "whole")[:3] for cond, _ in LEVELS])
+            ax.fill_between(x, v[:, 1], v[:, 2], color=c, alpha=0.12, lw=0)
+            ax.plot(x, v[:, 0], ls, marker="o", color=c, mfc=mfc, mec=c, lw=2, ms=6)
+    ax.axhline(0.7, color=TEXT2, lw=1, ls=":")
+    ax.text(3.45, 0.7, "0.7", fontsize=8, color=TEXT2, va="center", ha="right", bbox=dict(fc="white", ec="none", pad=1))
+    ax.set_xticks(x, [l for _, l in LEVELS])
+    ax.set_xlim(-0.3, 3.5)
+    ax.set_ylim(0.5, 1.0)
+    ax.set_xlabel("light level k", fontsize=8, color=TEXT2)
+    ax.set_ylabel("AUROC (0.5 = chance)", fontsize=9, color=TEXT)
+    ax.set_title("AUROC vs light, all images", fontsize=10, color=TEXT, loc="left")
+    ax.legend(handles=[plt.Line2D([], [], color=TEXT2, marker="o", label="disagreement D"),
+                       plt.Line2D([], [], color=col["marigold"], ls="--", marker="o", mfc="white", label="Marigold U")],
+              fontsize=8, frameon=False, loc="lower left")
+    # D: AUROC by region (clean)
+    ax = axes[3]
+    style(ax)
+    groups = [("all", "all", "whole", "whole\nimage"), ("all", "all", "rest", "rest of\nimage"),
+              ("mirror3d_nyu", "all", "mirror_interior", "inside\nmirrors"), ("booster", "all", "glass_interior", "inside\nglass")]
+    for i, (dset, cat, region, _) in enumerate(groups):
+        for j, (m, _, c) in enumerate(MODELS):
+            mean, lo, hi, n = auc(dset, cat, m, "D", "clean", region)
+            xx = i + (j - 1) * 0.27
+            if np.isfinite(mean):
+                dots(ax, xx, mean, lo, hi, c)
+                ax.text(xx, 0.515, f"{n:.0f}", fontsize=7, color=TEXT2, ha="center")
+    ax.axhline(0.7, color=TEXT2, lw=1, ls=":")
+    ax.set_xticks(range(len(groups)), [g[3] for g in groups], fontsize=8)
+    ax.set_ylim(0.5, 1.0)
+    ax.set_title("AUROC of D by region, clean", fontsize=10, color=TEXT, loc="left")
+    ax.text(-0.5, 0.54, "n images per dot:", fontsize=7, color=TEXT2)
+    handles = [plt.Line2D([], [], marker="o", color=c, label=f"{lbl} (bad pixels of this model)") for _, lbl, c in MODELS]
+    fig.legend(handles=handles, loc="upper center", ncol=3, frameon=False, fontsize=9)
+    fig.suptitle("Cross-model disagreement D (no ground truth) as a detector of bad pixels (error > 25%); "
+                 "means over images, bands/bars = 95% bootstrap CI", fontsize=9, color=TEXT2, y=0.9)
+    fig.tight_layout(rect=(0, 0, 1, 0.86))
+    save(fig, out / "fig5_disagreement")
+
+    # example maps: one Mirror3D image, clean and darkest
+    import zlib  # noqa: E402
+    from depthfail.align import fit_mask, to_depth  # noqa: E402
+    from depthfail.data.common import load_sample  # noqa: E402
+    from depthfail.disagreement import disagreement_map  # noqa: E402
+    cfg = load_config()
+    dr = cfg["depth_range"]
+    BAD_CMAP = matplotlib.colormaps["Greys"].with_extremes(bad="#cfe3f7")
+    dset, sid = "mirror3d_nyu", "46"
+    smp = load_sample(REPO / cfg["paths"]["processed"] / dset / f"{sid}.npz")
+    fit = fit_mask(smp.valid, smp.hard_mask, "fit_outside", cfg["align"]["exclude_dilate_px"])
+    fig, axes = plt.subplots(2, 4, figsize=(12, 4.6))
+    for row, cond in enumerate(("clean", "dark_k0.03")):
+        preds = {}
+        for m, _, _ in MODELS:
+            with np.load(REPO / cfg["paths"]["cache"] / m / dset / f"{sid}__{cond}.npz") as z:
+                preds[m] = (z["pred"], str(z["space"]))
+                if m == "marigold":
+                    U = z["extras_uncertainty"]
+        D = disagreement_map(preds, "depthpro", dr["min"], dr["max"])
+        p, _ = to_depth(*preds["marigold"], smp.depth, fit, "fit_outside", dr["min"], dr["max"])
+        ratio = np.where(smp.valid, p / np.where(smp.valid, smp.depth, 1), 1)
+        bad = (np.maximum(ratio, 1 / ratio) > 1.25) & smp.valid
+        if cond == "clean":
+            rgb = smp.rgb
+        else:
+            from depthfail.darken import darken  # noqa: E402
+            d = cfg["darken"]
+            rgb = darken(smp.rgb, 0.03, zlib.crc32(f"{d['seed']}/{dset}/{sid}/{cond}".encode()), d["full_well"], d["read_noise"], d["gain"])
+        vmax = np.percentile(D, 99)
+        panels = [(rgb, None, "input" if cond == "clean" else "input, k = 0.03"),
+                  (D, dict(cmap="magma", vmin=0, vmax=vmax), "disagreement D (no GT)"),
+                  (np.where(smp.valid, bad.astype(float), np.nan), dict(cmap=BAD_CMAP, vmin=0, vmax=1.3), "Marigold bad pixels (blue = no GT)"),
+                  (U, dict(cmap="magma", vmin=0, vmax=np.percentile(U, 99)), "Marigold uncertainty U")]
+        for a, (im, kw, t) in zip(axes[row], panels):
+            a.imshow(im, **(kw or {}))
+            a.contour(smp.mask_mirror, levels=[0.5], colors="#00b894", linewidths=0.8)
+            a.set_title(t, fontsize=9, color=TEXT)
+            a.axis("off")
+    fig.suptitle(f"Mirror3D image {sid}: green outline = mirror; colour scales per panel (99th percentile)", fontsize=9, color=TEXT2)
+    fig.tight_layout()
+    save(fig, out / "fig5_examples")
+
+
 def get_cat(s_all, ds, model, variant, region, metric, cond):
     """Pooled (category == 'all') dataset-level mean and CI, bootstrapped over all images of the dataset."""
     r = s_all[(s_all.dataset == ds) & (s_all.category == "all") & (s_all.model == model) & (s_all.align_variant == variant)
@@ -212,6 +341,8 @@ def main():
     for f in args.figs:
         if f == 4:
             fig4(s_all, out, args.condition)
+        elif f == 5:
+            fig5(out)
         else:
             {2: fig2, 3: fig3}[f](s, out, args.condition)
 
